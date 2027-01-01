@@ -1,1 +1,77 @@
 
+name: Build from source (personal)
+
+# For a personal fork: builds the Windows x64 programs from one reviewed commit of the original repository and keeps them as a
+# download of this run. It starts only by hand, publishes no release, and uses no secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Full commit SHA of gelenmedya/rustyfiles to build"
+        default: fbf97ac43d075492258cda6124a6e93880963d41
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (x64)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # (through the environment, never pasted into a script)
+      COMMIT: ${{ inputs.commit }}
+    steps:
+      - name: Check the commit SHA
+        # a branch or tag name can move to other code; a full SHA cannot
+        run: |
+          if ($env:COMMIT -cnotmatch '^[0-9a-f]{40}$') { throw "Give the full 40-character commit SHA, not a branch or a tag" }
+
+      - uses: actions/checkout@v4
+        with:
+          # the original repository, so that the source is the reviewed one whatever the fork holds
+          repository: gelenmedya/rustyfiles
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+
+      - name: Confirm the source
+        run: |
+          $head = git rev-parse HEAD
+          if ($head -ne $env:COMMIT) { throw "Checked out $head instead of $env:COMMIT" }
+
+      - name: Rust
+        # the same pinned action and toolchain as release.yml
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build
+        # the same command as release.yml; --locked takes the dependencies exactly as Cargo.lock names them
+        run: cargo build --release --locked -p rf-app -p rf-dialog -p rf-shellguard -p rf-elevate -p rf-launcher
+
+      - name: Collect files
+        # install.ps1 installs the programs that lie next to it
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          $r = 'target/release'
+          Copy-Item "$r/rustyfiles.exe", "$r/directlook.exe", "$r/rustyfiles-shellguard.exe", "$r/rustyfiles-elevated.exe", "$r/rustyfiles_dialog.dll", LICENSE, scripts/install.ps1 out -ErrorAction Stop
+          "commit $env:COMMIT", (rustc --version) | Out-File out/BUILD-INFO.txt -Encoding utf8
+          $sums = Get-ChildItem out -File | Sort-Object Name | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" }
+          $sums | Out-File out/SHA256SUMS.txt -Encoding utf8
+          # also on the run's page, to compare with the downloaded files
+          @("Built from ``$env:COMMIT``", '', '```') + $sums + '```' | Out-File -Append $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Upload
+        # v7.0.2, pinned to its commit, as in release.yml
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rustyfiles-x64
+          path: out
+          if-no-files-found: error
+          retention-days: 7
